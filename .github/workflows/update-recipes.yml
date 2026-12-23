@@ -1,0 +1,111 @@
+name: Update px4-msgs recipes
+
+# Keeps one recipe-branch per stable PX4 series in sync with the
+# newest stable px4_msgs tag of that series (see README).
+#
+# GitHub schedules only fire from the default branch, so this bi-weekly run
+# drives every series branch: it creates a branch when a new series
+# appears upstream, and opens a PR against each existing series branch when
+# its recipe changes.
+on:
+  schedule:
+    # GitHub cron has no "every other week", so run every Monday and gate
+    # on ISO-week parity inside the job (fires bi-weekly, cheap: it is one
+    # git ls-remote when nothing changed). Enough to catch a release well
+    # inside a quarter without paying for a weekly run.
+    - cron: '17 6 * * 1' # Mondays 06:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-recipes
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bi-weekly gate
+        id: gate
+        run: |
+          : # ISO week parity: skip roughly every other Monday
+          week=$(date +%V)
+          if [ $((week % 2)) -eq 0 ]; then
+            echo "ISO week ${week} is even; this is the off week."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ISO week ${week} is odd; running."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          fetch-depth: 0
+
+      - name: Sync series branches with upstream releases
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          default_branch=$(gh repo view --json defaultBranchRef -q .defaultBranchRef)
+          hub=$(git rev-parse HEAD)
+
+          # 1) A new upstream series (e.g. 1.19) gets its own layer branch,
+          #    from which the generated recipe is pushed directly (there is
+          #    no meaningful base branch to PR it against).
+          for s in $(python3 .github/scripts/update_recipes.py --list-series); do
+            head="release/${s}"
+            if git ls-remote --heads origin "refs/heads/${head}" | grep -qs .; then
+              continue
+            fi
+            git checkout -q -b "${head}" "${hub}"
+            python3 .github/scripts/update_recipes.py \
+              --repo https://github.com/PX4/px4_msgs.git \
+              --series "${s}" --prune-other-recipes \
+              --recipe-dir recipes-px4-msgs/px4-msgs --readme README.md
+            git add -A recipes-px4-msgs README.md
+            git commit -m "px4-msgs: add layer branch tracking the ${s} series"
+            git push origin "${head}"
+            echo "::notice::created layer branch ${head}"
+            git checkout -q "${default_branch}"
+          done
+
+          # 2) Refresh every existing series branch; a regenerated recipe
+          #    becomes a PR against that branch.
+          while read -r head; do
+            s="${head#release/}"
+            git fetch --quiet origin "${head}"
+            git checkout -q -B "${head}" "origin/${head}"
+            python3 .github/scripts/update_recipes.py \
+              --repo https://github.com/PX4/px4_msgs.git \
+              --series "${s}" --prune-other-recipes \
+              --recipe-dir recipes-px4-msgs/px4-msgs --readme README.md
+            if [ -z "$(git status --porcelain -- recipes-px4-msgs README.md)" ]; then
+              continue
+            fi
+            tag=$(sed -n 's/^# Recipe for PX4\/px4_msgs \(v[0-9.]*\).*$/\1/p' \
+                     "recipes-px4-msgs/px4-msgs/px4-msgs_${s}.bb")
+            update="recipe-update/${s}/$(date +%Y-%m-%d)"
+            git checkout -q -B "${update}"
+            git add recipes-px4-msgs README.md
+            git commit -m "px4-msgs: pin the ${s} series to ${tag}"
+            git push -f origin "${update}"
+            if git ls-remote --heads origin "refs/heads/${update}" | grep -qs . && \
+               [ -n "$(gh pr list --head "${update}" --base "${head}" --state open --json url -q '.[].url')" ]; then
+              echo "open PR already exists for ${update}"
+            else
+              gh pr create \
+                --base "${head}" --head "${update}" \
+                --title "px4-msgs: pin the ${s} series to ${tag}" \
+                --body "Automated regeneration of \`px4-msgs_${s}.bb\` against the latest stable PX4/px4_msgs release for the ${s} series: ${tag}"
+            fi
+            git checkout -q -B "${default_branch}" "origin/${default_branch}"
+          done < <(git ls-remote --heads origin 'refs/heads/release/*' \
+                     | awk '{print $2}' | sed 's|refs/heads/||' | sort -VV)
