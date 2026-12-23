@@ -16,7 +16,7 @@ git://github.com/dirksavage88/meta-px4.git;protocol=https;branch=release/<series
 
 | PX4 series | Release tag | Recipe pinned at | Recipe |
 |---|---|---|---|
-| 1.15 | [v1.15.4](https://github.com/PX4/px4_msgs/releases/tag/v1.15.4) | [`a1045ec4feb`](https://github.com/PX4/px4_msgs/commit/a1045ec4feb6d709bdecaf3895f1d5b43a5dabb8) | `[px4-msgs_1.15.bb](recipes-px4-msgs/px4-msgs/px4-msgs_1.15.bb)` |
+| 1.16 | [v1.16.2](https://github.com/PX4/px4_msgs/releases/tag/v1.16.2) | [`392e831c1f6`](https://github.com/PX4/px4_msgs/commit/392e831c1f659429ca83902e66820d7094591410) | `[px4-msgs_1.16.bb](recipes-px4-msgs/px4-msgs/px4-msgs_1.16.bb)` |
 
 <!-- release-table:end -->
 
